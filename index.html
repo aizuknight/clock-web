@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>clock-web</title>
+  <style>
+    /* ── JetBrains Mono (latin subset, woff2 via jsDelivr CDN with fallback to Google Fonts) ── */
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600&display=swap');
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 4s ease, color 4s ease;
+      font-family: 'JetBrains Mono', 'Courier New', monospace;
+      user-select: none;
+    }
+
+    #date-line {
+      font-size: clamp(2rem, 5vw, 4.5rem);
+      font-weight: 300;
+      letter-spacing: 0.06em;
+      margin-bottom: 0.3em;
+      opacity: 0.88;
+      transition: color 4s ease;
+    }
+
+    #time-line {
+      font-size: clamp(5rem, 18vw, 16rem);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      transition: color 4s ease;
+    }
+
+    /* subtle glow that echoes the sky mood */
+    #time-line span {
+      display: inline-block;
+    }
+
+    #sun-info {
+      margin-top: 1.4em;
+      font-size: clamp(0.8rem, 2vw, 1.4rem);
+      font-weight: 300;
+      letter-spacing: 0.1em;
+      opacity: 0.65;
+      transition: color 4s ease;
+    }
+
+    /* stars canvas for night */
+    #stars {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 0;
+      transition: opacity 2s ease;
+    }
+
+    .content {
+      position: relative;
+      z-index: 1;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stars"></canvas>
+
+  <div class="content">
+    <div id="date-line">--.--.-- (---)</div>
+    <div id="time-line"><span id="hh">--</span><span id="colon">:</span><span id="mm">--</span><span id="colon2">:</span><span id="ss">--</span></div>
+
+  </div>
+
+  <script>
+    // ─── Sky colour keyframes ──────────────────────────────────────────────────
+    // Each entry: [minuteOfDay, [r,g,b]]
+    // Designed to look like a temperate-zone sky.
+    // Dawn ~05:30, Sunrise ~06:00, Sunset ~18:00, Dusk ~18:30
+    // (These will be overridden by calculated astronomical times below.)
+
+    const BASE_KEYFRAMES = [
+      [   0, [  8,  10,  28]],   // midnight — deep navy
+      [  60, [  6,   8,  24]],   // 01:00
+      [ 120, [  5,   7,  20]],   // 02:00
+      [ 180, [  5,   8,  22]],   // 03:00
+      [ 240, [  7,  10,  26]],   // 04:00
+      [ 300, [ 14,  18,  45]],   // 05:00 — pre-dawn blue
+      [ 330, [ 38,  40,  80]],   // 05:30 — civil twilight starts
+      [ 350, [ 80,  60,  90]],   // 05:50 — nautical dawn glow
+      [ 360, [180,  90,  60]],   // 06:00 — sunrise: warm orange-red horizon
+      [ 375, [220, 140,  80]],   // 06:15 — golden hour peak
+      [ 390, [200, 165, 120]],   // 06:30 — golden fading
+      [ 420, [120, 170, 220]],   // 07:00 — clear morning blue
+      [ 480, [ 90, 155, 220]],   // 08:00
+      [ 540, [ 70, 140, 215]],   // 09:00
+      [ 600, [ 55, 130, 210]],   // 10:00
+      [ 660, [ 50, 125, 205]],   // 11:00
+      [ 720, [ 48, 120, 200]],   // 12:00 — midday deep blue
+      [ 780, [ 50, 125, 205]],   // 13:00
+      [ 840, [ 55, 130, 210]],   // 14:00
+      [ 900, [ 65, 140, 215]],   // 15:00
+      [ 960, [ 90, 155, 220]],   // 16:00
+      [1020, [130, 175, 220]],   // 17:00 — afternoon softens
+      [1050, [190, 155, 120]],   // 17:30 — pre-sunset glow
+      [1065, [220, 120,  70]],   // 17:45 — golden hour begins
+      [1080, [200,  90,  50]],   // 18:00 — sunset orange-red
+      [1095, [160,  70,  80]],   // 18:15 — dusk crimson
+      [1110, [110,  60,  95]],   // 18:30 — civil twilight purple
+      [1125, [ 60,  45,  90]],   // 18:45 — nautical twilight
+      [1140, [ 30,  25,  65]],   // 19:00 — astronomical twilight
+      [1170, [ 14,  12,  42]],   // 19:30 — deep dusk
+      [1200, [  8,  10,  30]],   // 20:00 — night begins
+      [1260, [  8,  10,  28]],   // 21:00
+      [1320, [  7,   9,  26]],   // 22:00
+      [1380, [  7,   9,  24]],   // 23:00
+      [1440, [  8,  10,  28]],   // 24:00 == midnight
+    ];
+
+    // ─── Astronomical helpers ──────────────────────────────────────────────────
+    function sunTimes(date) {
+      // Simplified sunrise/sunset for ~35°N (Japan-ish). Returns {rise, set} in minutes from midnight (local).
+      const lat = 35.7; // Tokyo-ish
+      const lon = 139.7;
+      const tzOffset = 9; // JST
+
+      const dayOfYear = Math.floor((date - new Date(date.getFullYear(), 0, 0)) / 86400000);
+      const B = (360 / 365) * (dayOfYear - 81) * Math.PI / 180;
+      const decl = 23.45 * Math.sin(B) * Math.PI / 180; // solar declination in radians
+      const latR = lat * Math.PI / 180;
+
+      const cosHa = -Math.tan(latR) * Math.tan(decl);
+      if (cosHa < -1) return { rise: 0, set: 1440 }; // midnight sun
+      if (cosHa >  1) return { rise: 720, set: 720 }; // polar night
+
+      const ha = Math.acos(cosHa) * 180 / Math.PI; // hour angle in degrees
+
+      // Equation of time (minutes)
+      const eqT = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);
+      const solarNoon = 720 - 4 * (lon - tzOffset * 15) - eqT;
+
+      const riseMin = solarNoon - 4 * ha;
+      const setMin  = solarNoon + 4 * ha;
+      return { rise: riseMin, set: setMin };
+    }
+
+    // ─── Colour interpolation ──────────────────────────────────────────────────
+    function lerp(a, b, t) { return a + (b - a) * t; }
+
+    function skyColorAt(minuteOfDay, keyframes) {
+      // Clamp
+      const kf = keyframes;
+      if (minuteOfDay <= kf[0][0]) return kf[0][1];
+      if (minuteOfDay >= kf[kf.length - 1][0]) return kf[kf.length - 1][1];
+
+      for (let i = 0; i < kf.length - 1; i++) {
+        const [m0, c0] = kf[i];
+        const [m1, c1] = kf[i + 1];
+        if (minuteOfDay >= m0 && minuteOfDay <= m1) {
+          const t = (minuteOfDay - m0) / (m1 - m0);
+          // gamma-correct lerp for perceptual smoothness
+          const g = (c) => Math.pow(c / 255, 2.2);
+          const lin = (c) => Math.round(Math.pow(c, 1 / 2.2) * 255);
+          return [
+            lin(lerp(g(c0[0]), g(c1[0]), t)),
+            lin(lerp(g(c0[1]), g(c1[1]), t)),
+            lin(lerp(g(c0[2]), g(c1[2]), t)),
+          ];
+        }
+      }
+      return kf[kf.length - 1][1];
+    }
+
+    // Shift BASE_KEYFRAMES so that the sunrise/sunset keyframes align to today's real times.
+    function buildKeyframes(sun) {
+      // We map the template sunrise (06:00=360min) → sun.rise, sunset (18:00=1080min) → sun.set
+      // Linear rescale of the twilight zone, keep midnight anchored.
+      const tplRise = 360, tplSet = 1080;
+      const scale = (sun.set - sun.rise) / (tplSet - tplRise);
+
+      return BASE_KEYFRAMES.map(([m, c]) => {
+        let adjusted;
+        if (m <= tplRise) {
+          // Pre-sunrise: keep proportional from midnight
+          adjusted = m * (sun.rise / tplRise);
+        } else if (m >= tplSet) {
+          // Post-sunset: keep proportional to midnight
+          const afterSet = m - tplSet;
+          const tplAfterSet = 1440 - tplSet;
+          const realAfterSet = 1440 - sun.set;
+          adjusted = sun.set + afterSet * (realAfterSet / tplAfterSet);
+        } else {
+          // Daytime: scale between rise and set
+          adjusted = sun.rise + (m - tplRise) * scale;
+        }
+        return [adjusted, c];
+      });
+    }
+
+    // ─── Luminance & text colour ───────────────────────────────────────────────
+    function relativeLuminance([r, g, b]) {
+      const s = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * s(r) + 0.7152 * s(g) + 0.0722 * s(b);
+    }
+
+    function textColor(bg, minuteOfDay) {
+      const lum = relativeLuminance(bg);
+
+      // Night (lum very dark): use dim, soft text — not full white
+      if (lum < 0.04) {
+        // Deep night: soft blue-grey to avoid harshness
+        const t = minuteOfDay / 720; // 0→720→0 cycle
+        const nightMix = 0.6 + 0.1 * Math.sin(t * Math.PI); // 0.6–0.7 brightness
+        const v = Math.round(nightMix * 180); // cap at 180 out of 255
+        return `rgb(${v},${Math.round(v * 0.97)},${Math.min(255, Math.round(v * 1.12))})`;
+      }
+
+      // Twilight / dawn: warm dim
+      if (lum < 0.15) {
+        if (minuteOfDay < 720) {
+          // Dawn: warm cream
+          return `rgba(255,240,210,0.85)`;
+        } else {
+          // Dusk: slightly cooler
+          return `rgba(240,220,210,0.82)`;
+        }
+      }
+
+      // Golden hour (orange bg): use deep indigo or dark brown
+      const [r, g, b] = bg;
+      if (r > 150 && g < 140 && b < 120) {
+        return `rgba(30,20,50,0.88)`;
+      }
+
+      // Day sky (bright blue): white or very light cream
+      if (lum > 0.15) {
+        return `rgba(255,255,255,0.92)`;
+      }
+
+      return '#fff';
+    }
+
+    // ─── Stars ────────────────────────────────────────────────────────────────
+    const starsCanvas = document.getElementById('stars');
+    const ctx = starsCanvas.getContext('2d');
+    let stars = [];
+
+    function resizeCanvas() {
+      starsCanvas.width = window.innerWidth;
+      starsCanvas.height = window.innerHeight;
+    }
+
+    function generateStars(n = 200) {
+      stars = Array.from({ length: n }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        r: 0.4 + Math.random() * 1.2,
+        twinkle: Math.random() * Math.PI * 2,
+        speed: 0.5 + Math.random() * 1.5,
+      }));
+    }
+
+    function drawStars(alpha) {
+      ctx.clearRect(0, 0, starsCanvas.width, starsCanvas.height);
+      if (alpha <= 0) return;
+      const t = Date.now() / 1000;
+      stars.forEach(s => {
+        const tw = 0.6 + 0.4 * Math.sin(t * s.speed + s.twinkle);
+        ctx.beginPath();
+        ctx.arc(s.x * starsCanvas.width, s.y * starsCanvas.height, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${alpha * tw})`;
+        ctx.fill();
+      });
+    }
+
+    // ─── Main update ──────────────────────────────────────────────────────────
+    const daysEn = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    const dateEl  = document.getElementById('date-line');
+    const hhEl    = document.getElementById('hh');
+    const mmEl    = document.getElementById('mm');
+    const ssEl    = document.getElementById('ss');
+    const body    = document.body;
+
+    let keyframes = BASE_KEYFRAMES;
+    let lastDay   = -1;
+    let animFrame;
+
+    function pad(n) { return String(n).padStart(2, '0'); }
+
+    function update() {
+      const now  = new Date();
+      const mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+
+      // Rebuild keyframes once per day
+      if (now.getDate() !== lastDay) {
+        lastDay = now.getDate();
+        const sun = sunTimes(now);
+        keyframes = buildKeyframes(sun);
+
+      }
+
+      // Date + weekday
+      const y = now.getFullYear();
+      const mo = pad(now.getMonth() + 1);
+      const d  = pad(now.getDate());
+      const wd = daysEn[now.getDay()];
+      dateEl.textContent = `${y}.${mo}.${d} (${wd})`;
+
+      // Time
+      hhEl.textContent = pad(now.getHours());
+      mmEl.textContent = pad(now.getMinutes());
+      ssEl.textContent = pad(now.getSeconds());
+
+      // Sky colour
+      const bg  = skyColorAt(mins, keyframes);
+      const [r, g, b] = bg;
+      const lum = relativeLuminance(bg);
+
+      body.style.backgroundColor = `rgb(${r},${g},${b})`;
+
+      const tc = textColor(bg, mins);
+      body.style.color = tc;
+      dateEl.style.color = tc;
+
+      // Stars: visible when luminance < 0.06
+      const starAlpha = Math.max(0, Math.min(1, (0.06 - lum) / 0.05));
+      drawStars(starAlpha);
+
+      animFrame = requestAnimationFrame(update);
+    }
+
+    resizeCanvas();
+    generateStars();
+    window.addEventListener('resize', () => { resizeCanvas(); });
+    update();
+  </script>
+</body>
+</html>
