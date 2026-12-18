@@ -1,0 +1,233 @@
+// A layer stores cloud opacity in alpha and relative irradiance in grey.
+// Light its sunlit surfaces and shaded base separately, then restore opacity.
+function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
+  const layers = {};
+  for (const [id, name, center, speed] of [
+    ['cirrus', 'cirrus', .374, .00045],
+    ['distant', 'distant', .837, .00023],
+    ['high', 'broken', .306, .00083],
+    ['bank', 'cumulus', .510, .00132],
+    ['cover', 'overcast', .487, .00094],
+    ['mist', 'mist', .167, .00215]
+  ]) {
+    const canvas = document.getElementById(id);
+    const ctx = canvas.getContext('2d');
+    // Start partway round the panorama, even on a freshly opened clock.
+    const offset = Date.now() / 1000 * speed * (id === 'cirrus' ? .43 : .2) % 1;
+    const layer = {canvas, ctx, center, speed, offset, name, velocity: 0};
+    layers[id] = layer;
+  }
+
+  // The closest layer is a translucent volume. Let the wind shear rain
+  // curtains and keep the densest mist near the horizon.
+  function scatter(ctx, w, h, state) {
+    const {fog, snow, rain, storm, day} = state;
+    const veil = blend([35, 50, 72], [210, 223, 236], day);
+    const heavy = blend([0, 5, 17], [30, 48, 73], day);
+    const cream = blend([61, 78, 102], [236, 241, 243], day);
+    const backlight = blend(veil, cream, Math.max(snow, fog));
+    const top = blend(backlight, heavy, Math.max(.83*rain, storm));
+    const mist = ctx.createLinearGradient(0, 0, 0, h);
+    mist.addColorStop(0, 'rgba(' + top.join(',') + ',0)');
+    mist.addColorStop(.49, 'rgba(' + top.join(',') + ',.42)');
+    mist.addColorStop(1, css(backlight));
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+    const haze = ctx.createLinearGradient(0, h*.52, 0, h);
+    haze.addColorStop(0, 'rgba(' + backlight.join(',') + ',0)');
+    haze.addColorStop(1, 'rgba(' + backlight.join(',') + ',.62)');
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  function illuminate(ctx, w, h, x, y, size, id, state) {
+    const {sun, moon, day, grey, rain, storm, fog, snow} = state;
+    const upper = id === 'cirrus' || id === 'high';
+    const deck = id === 'cover';
+    // High clouds stay in sunlight a few minutes after the lower clouds.
+    const light = smooth(upper ? -11 : -8, upper ? -1 : .5, sun.altitude);
+    const gold = smooth(16, 1, sun.altitude);
+    const dusk = smooth(1, -6, sun.altitude);
+    const lunar = moon.lit * smooth(-1, 15, moon.altitude) * (1 - grey);
+    const gloom = clamp(rain * .54 + storm * .63);
+    const diffuse = blend([5, 11, 24], [105, 128, 158], day);
+    const bright = blend([16, 24, 37], [137, 138, 138], day);
+    const warm = blend([220, 151, 90], [241, 95, 79], dusk);
+    const sunlit = blend([157, 128, 107], warm, gold);
+    const moonlit = blend([8, 14, 26], [27, 44, 68], lunar);
+    const direct = blend(blend(moonlit, sunlit, light), bright, grey);
+    const stormLight = blend(direct, [26, 31, 37], gloom * .48);
+    const lamp = ctx.createRadialGradient(x, y, 0, x, y, 1.5*size);
+    const near = blend(stormLight, [255, 225, 179], .35 * light * (1 - grey));
+    const far = blend(stormLight, [6, 11, 22], .22 * gold * (1 - grey));
+    lamp.addColorStop(0, css(near));
+    lamp.addColorStop(.36, css(stormLight));
+    lamp.addColorStop(1, css(far));
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = lamp;
+    ctx.fillRect(0, 0, w, h);
+
+    const shade = blend([87, 115, 153], [88, 73, 102], gold);
+    const dark = blend([3, 8, 18], [13, 23, 46], lunar);
+    const occluded = blend([4, 10, 19], [31, 52, 74], day);
+    const base = blend(blend(blend(dark, shade, day), diffuse, grey), occluded, gloom);
+    const haze = blend([19, 34, 57], [194, 213, 227], day);
+    const fogLight = blend([43, 57, 75], [183, 198, 212], day);
+    const ambient = ctx.createLinearGradient(0, 0, 0, h);
+    ambient.addColorStop(0, css(base));
+    ambient.addColorStop(.65, css(blend(base, haze, deck ? .18 : .025)));
+    ambient.addColorStop(1, css(blend(base, haze, deck ? .64 : .17)));
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = ambient;
+    ctx.fillRect(0, 0, w, h);
+
+    // Forward scattering along the line of sight to the light source.
+    const bloom = ctx.createRadialGradient(x, y, 0, x, y, size * .84);
+    const tint = blend([38, 55, 89], blend([98, 87, 69], [180, 98, 34], gold), light);
+    const strength = (1 - grey * .79) * (.08 + .92 * Math.max(light, lunar));
+    for (const [radius, alpha] of [[0, 1], [.13, .62], [.4, .28], [1, 0]]) {
+      bloom.addColorStop(radius, 'rgba(' + tint.join(',') + ',' + alpha * strength + ')');
+    }
+    ctx.fillStyle = bloom;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(fog * .84, snow * .41);
+    ctx.fillStyle = css(fogLight);
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = 1;
+  }
+
+  // A weather change fades two already-lit layers. Keep the outgoing
+  // canvas moving while its replacement appears, without allocating or
+  // relighting a viewport-sized buffer on every frame of the transition.
+  function transition(layer, revision, progress, opacity, fraction, grey) {
+    if (layer.revision !== revision) {
+      layer.revision = revision;
+      layer.outgoing?.remove();
+      layer.outgoing = null;
+      const old = layer.canvas;
+      layer.alpha = Number(old.style.opacity);
+      const different = Math.abs(fraction - layer.fraction) > .01 ||
+        Math.abs(grey - layer.grey) > .1 || old.id === 'cover' || old.id === 'mist';
+      if (progress < 1 && layer.alpha && opacity && different) {
+        const next = old.cloneNode(false);
+        old.removeAttribute('id');
+        old.before(next);
+        layer.canvas = next;
+        layer.ctx = next.getContext('2d');
+        layer.outgoing = old;
+        layer.motion = null;
+      }
+      layer.fraction = fraction;
+      layer.grey = grey;
+      layer.dirty = true;
+    }
+    if (progress >= 1) {
+      layer.outgoing?.remove();
+      layer.outgoing = null;
+      layer.canvas.style.opacity = opacity;
+    } else {
+      const old = layer.alpha * (1 - progress);
+      const next = opacity * progress;
+      if (layer.outgoing) {
+        layer.outgoing.style.opacity = old;
+        // Maintain the total opacity of two superimposed overcast skies.
+        layer.canvas.style.opacity = layer.canvas.id === 'cover' ? next / Math.max(1e-6, 1-old) : next;
+      } else {
+        layer.canvas.style.opacity = old + next;
+      }
+    }
+  }
+
+  function draw(id, opacity, fraction, state, width, height, time, still, revision, progress) {
+    const layer = layers[id];
+    if (!layer.pattern) {
+      if (opacity >= .003 && !layer.loading) {
+        layer.loading = true;
+        loadSkyImage('sky/' + layer.name + '.webp', image => {
+          layer.image = image;
+          layer.pattern = layer.ctx.createPattern(image, 'repeat-x');
+          requestPaint();
+        });
+      }
+      return;
+    }
+    transition(layer, revision, progress, opacity, fraction, state.grey);
+    const {canvas, ctx, image, pattern, center, speed} = layer;
+    if (opacity < .003) {
+      if (progress === 1) layer.motion?.cancel();
+      return;
+    }
+    const elapsed = Math.max(0, Math.min(10, (time - (layer.time ?? time)) / 1000));
+    if (!layer.dirty && elapsed < 6 && width === layer.width && height === layer.height &&
+        still === layer.still && Math.abs(state.sun.altitude - layer.altitude) < 1) return;
+    Object.assign(layer, {width, height, still, altitude: state.sun.altitude, dirty: false});
+    layer.time = time;
+    layer.offset = (layer.offset + layer.velocity * elapsed) % 1;
+    layer.motion?.cancel();
+    const h = Math.ceil(height * fraction);
+    const span = Math.max(width * 2.45, h * image.width / image.height);
+    // Translate a small overscan on the compositor between lighting updates.
+    // Wrap at exactly one panorama, so even hours of wind never reverse it.
+    const flow = state.crosswind + (id === 'cirrus' ? .23 : 0);
+    layer.velocity = still ? 0 : speed * flow;
+    const margin = Math.ceil(10 * 1.25 * speed * span) + 4;
+    const w = width + 2 * margin;
+    // An outgoing layer also has to follow a rotation during a fade.
+    canvas.style.width = 'calc(100% + ' + 2*margin + 'px)';
+    canvas.style.left = -margin + 'px';
+    canvas.style.height = 100*h/height + '%';
+    const detail = id === 'cirrus' || id === 'mist' ? .75 : 1.15;
+    resizeCanvas(ctx, w, h, Math.min(image.width/span, image.height/h) * detail);
+
+    ctx.save();
+    const origin = w/2 + span * (layer.offset - center);
+    const shear = id === 'mist' ? flow * .39 * state.rain : 0;
+    pattern.setTransform(new DOMMatrix([span/image.width, 0, shear*h/image.height,
+      h/image.height, origin - shear*h/2, 0]));
+    if (id === 'mist') ctx.clearRect(0, 0, w, h);
+    else {
+      ctx.fillStyle = '#ababab';
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, w, h);
+    const {sun, moon} = state;
+    const fall = smooth(-7, -12, sun.altitude);
+    const x = sun.x + (moon.x - sun.x) * fall, y = sun.y + (moon.y - sun.y) * fall;
+    if (id === 'mist') scatter(ctx, w, h, state);
+    else illuminate(ctx, w, h, margin + width*x, h + height*(y - 1),
+      Math.min(width, height), id, state);
+    if (id !== 'cover' && id !== 'mist') {
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+    if (layer.velocity && canvas.animate) {
+      const dx = 10 * span * layer.velocity;
+      layer.motion = canvas.animate([{transform: 'translateX(0)'},
+        {transform: 'translateX(' + dx + 'px)'}], {duration: 10000, fill: 'forwards'});
+      layer.motion.startTime = time;
+    }
+  }
+
+  return (state, width, height, time, still, revision, progress) => {
+    const {low, mid, high, grey, cloud, night, fog, rain, snow, storm} = state;
+    const air = 1 - grey;
+    const build = smooth(0, .8, low);
+    const deck = Math.max(mid, .6*high);
+    const layer = (name, alpha, fraction) =>
+      draw(name, alpha, fraction, state, width, height, time, still, revision, progress);
+    layer('cirrus', (.09 + .9*smooth(0, .66, high)) * air, 1.057);
+    layer('distant', (.13 + .87*smooth(.02, .32, cloud)) * air * (1-.26*night),
+      .12 + .28*smooth(0, .69, cloud));
+    layer('high', smooth(.25, .6, deck) * air, 1.095);
+    layer('bank', smooth(.04, .28, low) * air, .166 + .68*build);
+    layer('cover', grey, 1.035);
+    layer('mist', Math.max(fog, .57*rain, .51*snow, .85*storm), 1.01 - .29*fog);
+  };
+}
