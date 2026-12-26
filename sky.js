@@ -272,5 +272,5 @@ function loadSkyImage(src, onReady) {
     target = next;
     changedAt = performance.now();
     requestPaint();
-  });
+  }, weatherPanel());
 })();

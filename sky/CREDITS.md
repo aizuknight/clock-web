@@ -3,7 +3,7 @@
 ## Weather
 
 [Weather data by Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-The clock converts the current observations and model estimates into visual cloud cover, wind, precipitation, fog and lighting. The date links to the provider when its data are in use. See the [data sources and licence](https://open-meteo.com/en/licence).
+The clock converts the current observations and model estimates into visual cloud cover, wind, precipitation, fog and lighting. In this local edition the date opens a status panel with a link to the provider. See the [data sources and licence](https://open-meteo.com/en/licence).
 
 ## Moon, stars and atmosphere
 

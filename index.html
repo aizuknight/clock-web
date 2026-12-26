@@ -83,6 +83,56 @@
     }
     #particles { width: 100%; height: 100%; }
 
+    #date-line { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    #weather-panel {
+      position: fixed;
+      margin: auto;
+      padding: 0;
+      overflow: auto;
+      width: min(26rem, 92vw);
+      max-height: 92vh;
+      border: 1px solid #94abc84d;
+      border-radius: 1.2rem;
+      color: #f4f8ff;
+      background: #112439;
+      box-shadow: 0 10px 80px #020f2140;
+      font: 1rem/1.6 system-ui, 'Noto Sans CJK JP', sans-serif;
+      user-select: text;
+      color-scheme: dark;
+    }
+    #weather-panel::backdrop { background: #081b334f; }
+    #weather-panel section { padding: 1.25rem; }
+    #weather-panel header, #weather-panel footer {
+      display: flex;
+      gap: .5rem;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    #weather-panel h1 { font-size: 1.25rem; font-weight: 600; }
+    #weather-panel p { color: #c7d9ef; font-size: .875rem; margin: .5rem 0 1rem; }
+    #weather-panel #weather-status { color: #b6f0e4; font-size: 1rem; }
+    #weather-panel form { padding: 1rem 0; border-block: 1px solid #91b0d342; margin: 1rem 0; }
+    #weather-panel button, #weather-panel input {
+      font: inherit;
+      line-height: 1.5;
+      color: inherit;
+      border: 1px solid #afc6df75;
+      border-radius: .65rem;
+      background: #19334e;
+      padding: .48rem .8rem;
+    }
+    #weather-panel input { width: 100%; background: #0c192a; margin-top: .4rem; }
+    #weather-panel input::placeholder { color: #a0b5ce; }
+    #weather-panel button { cursor: pointer; }
+    #weather-panel #use-point { width: 100%; background: #b6f0e4; color: #0f2b35; font-weight: 600; }
+    #weather-panel a { color: #bcdefa; text-underline-offset: .2em; }
+    @media (max-height: 560px), (max-width: 360px) {
+      #weather-panel section { padding: .9rem; }
+      #weather-panel form { padding: .65rem 0; margin: .65rem 0; }
+      #weather-panel p { margin: .35rem 0 .65rem; }
+      #weather-panel #weather-status { font-size: .94rem; line-height: 1.45; }
+    }
   </style>
 </head>
 <body>
@@ -99,7 +149,7 @@
   <canvas id="particles" aria-hidden="true"></canvas>
 
   <div class="content">
-    <a id="date-line" target="_blank" rel="noreferrer">--.--.-- (---)</a>
+    <a id="date-line" role="button" tabindex="0" aria-haspopup="dialog" aria-controls="weather-panel" target="_blank" rel="noreferrer">--.--.-- (---)</a>
     <div id="time-line"><span id="hh">--</span><span id="colon">:</span><span id="mm">--</span><span id="colon2">:</span><span id="ss">--</span></div>
   </div>
 
@@ -125,6 +175,26 @@
     document.addEventListener('visibilitychange', update);
     update();
   </script>
+  <dialog id="weather-panel" lang="ja" aria-labelledby="weather-title">
+    <section>
+      <header>
+        <h1 id="weather-title"><span id="mode">現在地</span>の天気</h1>
+        <button type="button" id="close" autofocus>閉じる</button>
+      </header>
+      <p id="weather-status" role="status">天気の取得を準備しています。</p>
+      <form id="place-form">
+        <label for="point">固定地点の緯度、経度</label>
+        <input type="text" id="point" placeholder="例 35.68, 139.76" autocomplete="off" spellcheck="false" required maxlength="80" aria-describedby="point-help">
+        <p id="point-help">近くの駅などの座標で十分です。小数第2位に丸めてURLに残し、Open-Meteo に送ります。再利用するには設定後のURLをブックマークしてください。</p>
+        <button id="use-point" type="submit">この地点を使う</button>
+      </form>
+      <footer>
+        <button type="button" id="auto">再試行</button>
+        <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">天気データ提供元</a>
+      </footer>
+    </section>
+  </dialog>
+  <script defer src="weather-panel.js"></script>
   <script defer src="weather.js"></script>
   <script defer src="astronomy.js"></script>
   <script defer src="sky/terrain.js"></script>

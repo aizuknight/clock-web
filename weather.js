@@ -33,12 +33,18 @@ function weatherEffects(current) {
   };
 }
 
-window.watchWeather = async function (onLocation, onWeather) {
-  if (!navigator.geolocation) return onWeather(null);
+window.watchWeather = async function (onLocation, onWeather, options = {}) {
+  const {fixed, invalid, status = () => {}} = options;
+  if (invalid || (!fixed && (!navigator.geolocation || window.isSecureContext === false))) {
+    status(invalid ? '固定地点の指定が正しくありません。緯度、経度の順で入力し直してください。' :
+      'この環境では位置情報を利用できません。固定地点を指定できます。');
+    return onWeather(null);
+  }
   const minute = 60000;
   let permission, request, nextUpdate = 0, lastSuccess = null;
 
-  function stop() {
+  function stop(reason = '位置情報が許可されていません。サイト設定の確認または固定地点の指定が必要です。') {
+    status(reason);
     request?.abort();
     request = null;
     nextUpdate = Infinity;
@@ -58,9 +64,10 @@ window.watchWeather = async function (onLocation, onWeather) {
     const controller = new AbortController();
     request = controller;
     nextUpdate = now + 5 * minute;
-    let timeout;
+    let timeout, phase = 'location';
     try {
-      const {coords} = await new Promise((resolve, reject) => {
+      if (!fixed) status('Chromium で現在地を取得しています。');
+      const {coords} = fixed ? {coords: fixed} : await new Promise((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           maximumAge: 10 * minute, timeout: 10000, enableHighAccuracy: false
         });
@@ -70,6 +77,8 @@ window.watchWeather = async function (onLocation, onWeather) {
       const latitude = Math.round(coords.latitude * 100) / 100;
       const longitude = Math.round(coords.longitude * 100) / 100;
       onLocation({latitude, longitude});
+      phase = 'weather';
+      status((fixed ? '固定地点を使用します。' : '現在地を取得しました。') + '天気を取得しています。');
       timeout = setTimeout(() => controller.abort(), 10000);
       const response = await fetch(
         `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}` +
@@ -77,17 +86,34 @@ window.watchWeather = async function (onLocation, onWeather) {
         'wind_speed_10m,wind_direction_10m,precipitation,rain,showers,snowfall,visibility&wind_speed_unit=ms',
         {signal: controller.signal, referrerPolicy: 'no-referrer', cache: 'no-store'}
       );
-      if (!response.ok) throw new Error('Weather unavailable');
+      if (!response.ok) throw Object.assign(new Error('Weather unavailable'), {http: response.status});
+      phase = 'data';
       const {current} = await response.json();
       if (controller.signal.aborted) return;
       onWeather(weatherEffects(current));
-      lastSuccess = now;
-      nextUpdate = now + 15 * minute;
+      lastSuccess = Date.now();
+      nextUpdate = lastSuccess + 15 * minute;
+      const time = new Date(lastSuccess).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'});
+      const cloud = Number.isFinite(current.cloud_cover) ? ' 雲量 ' + current.cloud_cover + '%。' : '';
+      status(time + ' に天気を取得しました。' + cloud + ' 約15分ごとに更新します。');
     } catch (error) {
       if (request !== controller) return;
-      // Never repeat a permission prompt after denial or a failed location fix.
-      if (error.code === 1 || (permission?.state === 'prompt' && (error.code === 2 || error.code === 3))) stop();
-      else if (lastSuccess === null) onWeather(null);
+      let reason;
+      if (phase === 'location') {
+        if (error.code === 1) return stop();
+        reason = error.code === 3 ? '10秒以内に現在地を取得できませんでした（3）。' :
+          error.code === 2 ? 'Chromium が現在地を取得できませんでした（2）。' :
+          '現在地の取得に失敗しました。';
+        if (permission?.state === 'prompt') return stop(reason);
+      } else {
+        const failure = controller.signal.aborted ? '天気の取得が10秒で時間切れになりました。' :
+          error.http ? '天気サービスがエラーを返しました（HTTP ' + error.http + '）。' :
+          phase === 'data' ? '天気データを読み取れませんでした。' :
+          '天気サービスと通信できませんでした。';
+        reason = (fixed ? '' : '現在地は取得できました。') + failure;
+      }
+      status(reason + (lastSuccess === null ? ' 標準の空を表示中です。' : ' 前回の天気を表示中です。'));
+      if (lastSuccess === null) onWeather(null);
     } finally {
       clearTimeout(timeout);
       if (request === controller) request = null;
@@ -96,7 +122,7 @@ window.watchWeather = async function (onLocation, onWeather) {
 
   // Some browsers implement geolocation but not the Permissions API.
   try {
-    permission = await navigator.permissions?.query({name: 'geolocation'});
+    if (!fixed) permission = await navigator.permissions?.query({name: 'geolocation'});
   } catch {}
   if (permission) {
     permission.onchange = () => {
