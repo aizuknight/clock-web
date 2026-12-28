@@ -12,7 +12,7 @@ function loadSkyImage(src, onReady) {
   image.src = src;
 }
 
-(() => {
+(async () => {
   const byId = id => document.getElementById(id);
   const sky = byId('light').getContext('2d', {alpha: false});
   const particles = byId('particles').getContext('2d');
@@ -138,8 +138,8 @@ function loadSkyImage(src, onReady) {
   }
 
   let width, height, size, scale;
-  function resizeCanvas(ctx, w, h, maxDensity = 2) {
-    const resolution = Math.min(scale, maxDensity, Math.sqrt(3400000 / (w * h)));
+  function resizeCanvas(ctx, w, h, maxDensity = 2, maxPixels = 3400000) {
+    const resolution = Math.min(scale, maxDensity, Math.sqrt(maxPixels / (w * h)));
     const pixelWidth = Math.round(w * resolution), pixelHeight = Math.round(h * resolution);
     if (ctx.canvas.width !== pixelWidth || ctx.canvas.height !== pixelHeight) {
       ctx.canvas.width = pixelWidth;
@@ -151,12 +151,18 @@ function loadSkyImage(src, onReady) {
   const drawClouds = makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp});
 
   const drawPrecipitation = makePrecipitation(particles, glow);
-  let frame, lastFrame = 0, scene;
+  let frame, lastFrame = 0, scene, hadParticles = false;
   function precipitation(time) {
-    const active = Math.max(scene.rain, scene.snow, scene.storm) > .001;
+    const active = Math.max(scene.rain, scene.snow, scene.storm, scene.hail) > .001;
     const moving = !reducedMotion.matches && active;
     frame = moving ? requestAnimationFrame(precipitation) : 0;
+    if (!active) {
+      if (hadParticles) particles.clearRect(0, 0, width, height);
+      hadParticles = false;
+      return;
+    }
     if (moving && time - lastFrame < 32) return;
+    hadParticles = true;
     lastFrame = time;
     drawPrecipitation(time, width, height, scene, !moving);
   }
@@ -210,13 +216,19 @@ function loadSkyImage(src, onReady) {
     document.body.style.color = css(blend([255, 255, 255], [180, 193, 215], night));
     document.body.style.setProperty('--shade', .15 + .17 * day + .1 * day * weather.cloud);
 
-    atmosphere(state);
-    if (!drawStars && night) drawStars = makeStars(byId('glints'), requestPaint);
-    if (drawStars) drawStars(sky, width, height, state, reducedMotion.matches);
-    drawMoon(state);
-    drawSun(state);
-    drawClouds({...state, ...target, grey: cover(target), crosswind: target.crosswind * direction},
+    const covered = drawClouds({...state, ...target, grey: cover(target), crosswind: target.crosswind * direction},
       width, height, time, reducedMotion.matches, changedAt, progress);
+    if (covered) {
+      byId('glints').hidden = true;
+    } else {
+      // Fine details in the distant sky are obscured by falling rain or snow.
+      resizeCanvas(sky, width, height, 2, target.rain || target.snow ? 1280 * 720 : 3400000);
+      atmosphere(state);
+      if (!drawStars && night) drawStars = makeStars(byId('glints'), requestPaint);
+      if (drawStars) drawStars(sky, width, height, state, reducedMotion.matches);
+      drawMoon(state);
+      drawSun(state);
+    }
     scene = state;
     if (!frame) precipitation(time);
     const interval = altitude > -4 && altitude < 18 ? 1000 : 4000;
@@ -228,8 +240,8 @@ function loadSkyImage(src, onReady) {
     height = Math.max(1, window.innerHeight);
     size = Math.min(width, height);
     scale = Math.min(2, window.devicePixelRatio);
-    resizeCanvas(sky, width, height);
-    resizeCanvas(particles, width, height);
+    // The precipitation canvas is cleared and composited up to 30 times/s.
+    resizeCanvas(particles, width, height, 1, 1280 * 720);
     requestPaint();
   }
   window.addEventListener('resize', resize);
@@ -250,7 +262,9 @@ function loadSkyImage(src, onReady) {
     pending = frame = 0;
   });
   resize();
+  const panel = await weatherPanel();
   window.watchWeather(next => {
+    panel.showPoint(next);
     if (location?.latitude === next?.latitude && location?.longitude === next?.longitude) return;
     previousLocation = location;
     location = next;
@@ -272,5 +286,5 @@ function loadSkyImage(src, onReady) {
     target = next;
     changedAt = performance.now();
     requestPaint();
-  }, weatherPanel());
+  }, panel);
 })();

@@ -1,22 +1,50 @@
+// Open-Meteo's WMO interpretation codes (https://open-meteo.com/en/docs).
+// Use the code as a floor when an amount rounds to zero in a short interval.
+const weatherCodes = {
+  0:  {name:'快晴', cloud:0},
+  1:  {name:'晴れ', cloud:.25},
+  2:  {name:'一部曇り', cloud:.6},
+  3:  {name:'曇り', cloud:1},
+  45: {name:'霧', fog:.8},
+  48: {name:'霧氷を伴う霧', fog:.9, freezing:1},
+  51: {name:'弱い霧雨', rain:.1, drizzle:1},
+  53: {name:'霧雨', rain:.2, drizzle:1},
+  55: {name:'強い霧雨', rain:.3, drizzle:1},
+  56: {name:'弱い着氷性の霧雨', rain:.15, drizzle:1, freezing:1},
+  57: {name:'強い着氷性の霧雨', rain:.3, drizzle:1, freezing:1},
+  61: {name:'弱い雨', rain:.3},
+  63: {name:'雨', rain:.55},
+  65: {name:'強い雨', rain:.9},
+  66: {name:'弱い着氷性の雨', rain:.3, freezing:1},
+  67: {name:'強い着氷性の雨', rain:.8, freezing:1},
+  71: {name:'弱い雪', snow:.25},
+  73: {name:'雪', snow:.5},
+  75: {name:'強い雪', snow:.9},
+  77: {name:'霧雪', snow:.2, grains:1},
+  80: {name:'弱いにわか雨', rain:.35, showers:1},
+  81: {name:'にわか雨', rain:.6, showers:1},
+  82: {name:'激しいにわか雨', rain:1, showers:1},
+  85: {name:'弱いにわか雪', snow:.35, showers:1},
+  86: {name:'強いにわか雪', snow:.8, showers:1},
+  95: {name:'雷雨', rain:.55, storm:.6},
+  96: {name:'ひょうを伴う雷雨', rain:.75, storm:.8, hail:.35},
+  97: {name:'強い雷雨', rain:1, storm:1},
+  99: {name:'激しいひょうを伴う雷雨', rain:1, storm:1, hail:1}
+};
+
 // Visual intensities in [0, 1] and signed crosswind in [-1, 1].
-// Open-Meteo reports precipitation per sampling
-// interval. Use hourly rates and WMO codes (even when amounts round to zero).
 function weatherEffects(current) {
   const clamp = n => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
   const code = current.weather_code;
   if (!Number.isInteger(code)) throw new Error('Missing weather code');
 
+  const {rain: rainfall = 0, snow: snowfall = 0, storm = 0, fog = 0, cloud = .8,
+    drizzle = 0, freezing = 0, grains = 0, showers = 0, hail = 0} = weatherCodes[code] || {};
   const perHour = 3600 / (current.interval || 900);
-  const snowfall = {71: .25, 73: .5, 75: .9, 77: .2, 85: .35, 86: .8}[code] || 0;
-  const rainfall = {
-    51: .1, 53: .2, 55: .3, 56: .15, 57: .3, 61: .3, 63: .55, 65: .9,
-    66: .3, 67: .8, 80: .35, 81: .6, 82: 1, 95: .55, 96: .75, 99: 1
-  }[code] || 0;
-  const storm = {95: .6, 96: .8, 99: 1}[code] || 0;
   const liquid = (current.rain || 0) + (current.showers || 0);
   const rain = liquid || (snowfall || current.snowfall ? 0 : current.precipitation || 0);
   const wet = rainfall || snowfall || rain || current.snowfall;
-  const cover = (current.cloud_cover ?? [0, 25, 60, 100][code] ?? 80) / 100;
+  const cover = current.cloud_cover == null ? cloud : current.cloud_cover / 100;
   const wind = clamp((current.wind_speed_10m ?? 3) / 12);
   const direction = current.wind_direction_10m;
   return {
@@ -26,8 +54,8 @@ function weatherEffects(current) {
     high: clamp((current.cloud_cover_high ?? cover * 66) / 100),
     rain: clamp(Math.max(rainfall, Math.sqrt(rain * perHour / 10))),
     snow: clamp(Math.max(snowfall, Math.sqrt((current.snowfall || 0) * perHour / 3))),
-    fog: clamp(Math.max(code === 45 || code === 48 ? .8 : 0, 1 - (current.visibility ?? 10000) / 3000)),
-    storm,
+    fog: clamp(Math.max(fog, 1 - (current.visibility ?? 10000) / 3000)),
+    storm, drizzle, freezing, grains, showers, hail,
     wind,
     crosswind: wind * (Number.isFinite(direction) ? Math.sin(direction * Math.PI / 180) : .8)
   };
@@ -73,7 +101,7 @@ window.watchWeather = async function (onLocation, onWeather, options = {}) {
         });
       });
       if (controller.signal.aborted) return;
-      // Round to roughly a kilometre before sharing. Never persist coordinates.
+      // Round to roughly a kilometre before sharing or offering a point to save.
       const latitude = Math.round(coords.latitude * 100) / 100;
       const longitude = Math.round(coords.longitude * 100) / 100;
       onLocation({latitude, longitude});
@@ -95,7 +123,8 @@ window.watchWeather = async function (onLocation, onWeather, options = {}) {
       nextUpdate = lastSuccess + 15 * minute;
       const time = new Date(lastSuccess).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'});
       const cloud = Number.isFinite(current.cloud_cover) ? ' 雲量 ' + current.cloud_cover + '%。' : '';
-      status(time + ' に天気を取得しました。' + cloud + ' 約15分ごとに更新します。');
+      const name = weatherCodes[current.weather_code]?.name ?? '天気コード ' + current.weather_code;
+      status(name + '。' + cloud + ' ' + time + ' に天気を取得しました。約15分ごとに更新します。');
     } catch (error) {
       if (request !== controller) return;
       let reason;

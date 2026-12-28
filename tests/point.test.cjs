@@ -65,3 +65,109 @@ test('the status distinguishes location errors, with no substitute city', async 
     assert.match(state.messages.at(-1),pattern);
   }
 });
+
+// Exercise the panel with a tiny origin-private file system. Writes become
+// visible only on close, as in FileSystemFileHandle.createWritable().
+function display(initial, hash = '', failWrite = false) {
+  let data = initial, reloads = 0;
+  const directory = {
+    async getFileHandle(name, options) {
+      assert.equal(name, 'clock-web-location.json');
+      if (data === undefined) {
+        if (!options?.create) throw Object.assign(new Error(), {name:'NotFoundError'});
+        data = '';
+      }
+      return {
+        async getFile() { return new Blob([data]); },
+        async createWritable() {
+          let contents;
+          return {
+            async write(value) {
+              if (failWrite) throw new Error('Out of space');
+              contents = value;
+            },
+            async close() { data = contents; }
+          };
+        }
+      };
+    },
+    async removeEntry(name) {
+      assert.equal(name, 'clock-web-location.json');
+      data = undefined;
+    }
+  };
+  const elements = {};
+  for (const [,id] of source('index.html').matchAll(/id="([^"]+)"/g)) {
+    elements[id] = {id, addEventListener() {}, setCustomValidity() {}, reportValidity() {}};
+  }
+  const location = {hash, reload() { reloads++; }};
+  const env = {
+    window:{location, addEventListener() {}}, URLSearchParams,
+    document:{getElementById:id => elements[id]},
+    navigator:{storage:{getDirectory:async () => directory}}
+  };
+  const panel = vm.runInNewContext(source('city-search.js') + '\n' + source('weather-panel.js') + '\nweatherPanel', env);
+  return {
+    panel, elements, location, data:() => data, reloads:() => reloads,
+    submit:id => elements['place-form'].onsubmit({preventDefault() {}, submitter:elements[id]})
+  };
+}
+
+test('only explicit saving creates the local file, rounded and reusable without GPS or a URL', async () => {
+  const clock = display();
+  const panel = await clock.panel();
+  panel.showPoint({latitude:35.68,longitude:139.76});
+  assert.equal(clock.data(), undefined);
+  clock.elements.point.value = '３５．６８１２３、１３９．７５５５';
+  await clock.submit('save-point');
+  assert.deepEqual(JSON.parse(clock.data()), {latitude:35.68,longitude:139.76});
+  assert.equal(clock.reloads(), 1);
+  const reopened = display(clock.data());
+  const {fixed, invalid} = await reopened.panel();
+  const live = await fixture()({fixed, invalid});
+  assert.equal(live.fixes + live.queries, 0);
+  assert.equal(live.requests[0].searchParams.get('latitude'), '35.68');
+  await reopened.elements['forget-point'].onclick();
+  assert.equal(reopened.data(), undefined);
+});
+
+test('URL overrides, automatic location and invalid overrides preserve the saved city', async () => {
+  const stored = JSON.stringify({latitude:34.5683,longitude:133.2364,city:'広島県 府中市'});
+  const normal = display(stored);
+  const {fixed} = await normal.panel();
+  assert.deepEqual({...fixed}, {latitude:34.57,longitude:133.24,city:'広島県 府中市'});
+  normal.elements.auto.onclick();
+  assert.equal(normal.location.hash, 'auto');
+  assert.equal(normal.data(), stored);
+  const auto = await display(stored, '#auto').panel();
+  assert.ok(!auto.fixed && !auto.invalid);
+  const explicit = await display(stored, '#lat=0&lon=0').panel();
+  assert.deepEqual({...explicit.fixed}, {latitude:0,longitude:0});
+  const invalid = await display(stored, '#lat=0').panel();
+  assert.ok(!invalid.fixed && invalid.invalid);
+});
+
+test('malformed saved files block GPS and weather until repaired or removed', async () => {
+  for (const data of ['{','null','{}','{"latitude":"10","longitude":23}',
+    '{"latitude":91,"longitude":25}', '{"latitude":0,"longitude":181}', ' '.repeat(4097)]) {
+    const clock = display(data);
+    const {fixed, invalid} = await clock.panel();
+    assert.ok(invalid && !fixed);
+    const live = await fixture()({fixed, invalid});
+    assert.equal(live.fixes + live.queries + live.requests.length, 0);
+    assert.equal(clock.elements['forget-point'].hidden, false);
+    assert.equal(clock.data(), data);
+  }
+});
+
+test('a failed save leaves the current point and any existing file intact', async () => {
+  for (const data of [undefined, '{"latitude":35,"longitude":139}']) {
+    const clock = display(data, '', true);
+    await clock.panel();
+    clock.elements.point.value = '12.34, 56.78';
+    await clock.submit('save-point');
+    assert.equal(clock.data(), data);
+    assert.equal(clock.reloads(), 0);
+    assert.match(clock.elements['file-status'].textContent, /保存できません/);
+  }
+});

@@ -5,6 +5,12 @@
 [Weather data by Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The clock converts the current observations and model estimates into visual cloud cover, wind, precipitation, fog and lighting. In this local edition the date opens a status panel with a link to the provider. See the [data sources and licence](https://open-meteo.com/en/licence).
 
+## Locations
+
+* The offline Japanese municipality index in `municipalities.js` is derived from [Code for Fukui's localgovjp](https://code4fukui.github.io/localgovjp/localgovjp.json) ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)). It includes cities, Tokyo's special wards, towns and villages. Coordinates are rounded to 0.01°.
+* 出典は[国土地理院の地名・住所検索](https://maps.gsi.go.jp/)です。[国土地理院コンテンツ利用規約](https://www.gsi.go.jp/kikakuchousei/kikakuchousei40182.html)に基づき、役場の座標が自治体の外にある双葉町、三島村（硫黄島）、十島村（中之島）、竹富町（竹富島）について、検索結果を小数第2位に丸めて代表地点としました。
+* Online search uses [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api), with place data from [GeoNames](https://www.geonames.org/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Moon, stars and atmosphere
 
 * The surface grids in `terrain.js` use the [CGI Moon Kit](https://science.nasa.gov/svs/cgi-moon-kit/) by Ernie Wright (USRA), NASA's Scientific Visualization Studio. Lunar Reconnaissance Orbiter WAC reflectance and LOLA topography from NASA/GSFC/Arizona State University, resampled for spherical relief shading.

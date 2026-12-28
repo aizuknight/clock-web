@@ -125,9 +125,22 @@
     #weather-panel input { width: 100%; background: #0c192a; margin-top: .4rem; }
     #weather-panel input::placeholder { color: #a0b5ce; }
     #weather-panel button { cursor: pointer; }
-    #weather-panel #use-point { width: 100%; background: #b6f0e4; color: #0f2b35; font-weight: 600; }
+    #weather-panel #use-point { background: #b6f0e4; color: #0f2b35; font-weight: 600; }
+    #weather-panel .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    #weather-panel .actions button { flex: 1 1 auto; }
+    #weather-panel .file-actions { font-size: .88rem; }
+    #weather-panel .entry { display: flex; gap: .5rem; margin-top: .4rem; }
+    #weather-panel .entry input { margin: 0; min-width: 0; }
+    #weather-panel .entry button { white-space: nowrap; }
+    #weather-panel #city-results { display: grid; gap: .4rem; max-height: 35vh; overflow: auto; }
+    #weather-panel #city-results button { text-align: left; overflow-wrap: anywhere; }
+    #weather-panel #city-back { margin-top: .5rem; }
+    #weather-panel #selected-city { color: #b6f0e4; overflow-wrap: anywhere; }
+    #weather-panel #file-status:empty, #weather-panel #city-status:empty { display: none; }
+    #weather-panel #file-status { margin-bottom: 0; }
     #weather-panel a { color: #bcdefa; text-underline-offset: .2em; }
     @media (max-height: 560px), (max-width: 360px) {
+      #weather-panel { width: min(42rem, 92vw); }
       #weather-panel section { padding: .9rem; }
       #weather-panel form { padding: .65rem 0; margin: .65rem 0; }
       #weather-panel p { margin: .35rem 0 .65rem; }
@@ -182,11 +195,37 @@
         <button type="button" id="close" autofocus>閉じる</button>
       </header>
       <p id="weather-status" role="status">天気の取得を準備しています。</p>
+      <form id="city-form" hidden>
+        <label for="city">市名から地点を選ぶ</label>
+        <div class="entry">
+          <input type="search" id="city" placeholder="例　仙台市、ふちゅう、Paris" required maxlength="80" autocomplete="off" aria-describedby="city-help">
+          <button type="submit">検索</button>
+        </div>
+        <p id="city-help">国内の市区町村は端末内で検索し、見つからない場合は市名を Open-Meteo に送ります。</p>
+        <p id="city-status" role="status"></p>
+        <div id="city-results"></div>
+        <button type="button" id="city-back">戻る</button>
+      </form>
       <form id="place-form">
-        <label for="point">固定地点の緯度、経度</label>
-        <input type="text" id="point" placeholder="例 35.68, 139.76" autocomplete="off" spellcheck="false" required maxlength="80" aria-describedby="point-help">
-        <p id="point-help">近くの駅などの座標で十分です。小数第2位に丸めてURLに残し、Open-Meteo に送ります。再利用するには設定後のURLをブックマークしてください。</p>
-        <button id="use-point" type="submit">この地点を使う</button>
+        <label for="point">固定地点の緯度、経度</label> <span id="selected-city"></span>
+        <div class="entry">
+          <input type="text" id="point" placeholder="例 35.68, 139.76" autocomplete="off" spellcheck="false" required maxlength="80" aria-describedby="point-help">
+          <button id="find-city" type="button">市名で検索</button>
+        </div>
+        <p id="point-help">座標は小数第2位に丸め、天気の取得時に Open-Meteo に送ります。近くの駅などでも十分です。</p>
+        <div class="actions">
+          <button id="use-point" type="submit">この地点を使う（URLに残す）</button>
+          <button id="save-point" type="submit" hidden>この端末に保存して使う</button>
+        </div>
+        <p id="file-help">保存地点は次回から同じブラウザで使います。URLで指定した地点が優先されます。</p>
+        <div class="actions file-actions">
+          <button id="export-point" type="submit">JSONに書き出す</button>
+          <button id="import-point" type="button">JSONを読み込む</button>
+          <input id="point-file" type="file" accept=".json,application/json" hidden>
+          <button id="use-saved" type="button" hidden>保存地点に戻す</button>
+          <button id="forget-point" type="button" hidden>保存地点を削除</button>
+        </div>
+        <p id="file-status" role="status"></p>
       </form>
       <footer>
         <button type="button" id="auto">再試行</button>
@@ -194,6 +233,8 @@
       </footer>
     </section>
   </dialog>
+  <script defer src="municipalities.js"></script>
+  <script defer src="city-search.js"></script>
   <script defer src="weather-panel.js"></script>
   <script defer src="weather.js"></script>
   <script defer src="astronomy.js"></script>
