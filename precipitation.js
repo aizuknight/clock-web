@@ -1,10 +1,20 @@
 // Reuse a handful of soft sprites. A drop is a vertically integrated
 // reflection over the exposure time, with defocus nearest to the viewer.
 function makePrecipitation(ctx, glow) {
-  function streak(blur) {
+  // Immutable sources avoid a canvas snapshot on every drawImage call
+  // when hundreds of flakes share the same four sprites.
+  const canSnapshot = typeof OffscreenCanvas === 'function' && OffscreenCanvas.prototype.transferToImageBitmap;
+  function sprite(w, h) {
+    if (canSnapshot) return new OffscreenCanvas(w, h);
     const canvas = document.createElement('canvas');
-    canvas.width = 24;
-    canvas.height = 144;
+    canvas.width = w;
+    canvas.height = h;
+    return canvas;
+  }
+  const snapshot = canvas => canSnapshot ? canvas.transferToImageBitmap() : canvas;
+
+  function streak(blur) {
+    const canvas = sprite(24, 144);
     const brush = canvas.getContext('2d');
     const width = brush.createLinearGradient(0, 0, 24, 0);
     for (let i=0; i<=24; i++) {
@@ -20,12 +30,11 @@ function makePrecipitation(ctx, glow) {
     }
     brush.fillStyle = trail;
     brush.fillRect(0, 0, 24, 144);
-    return canvas;
+    return snapshot(canvas);
   }
 
   function flake(seed, blurred) {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 48;
+    const canvas = sprite(48, 48);
     const brush = canvas.getContext('2d');
     const white = '247,251,255';
     if (blurred) {
@@ -40,13 +49,13 @@ function makePrecipitation(ctx, glow) {
           white, [[0,1],[.31,.84],[1,0]]);
       }
     }
-    return canvas;
+    return snapshot(canvas);
   }
   const sharp = streak(0), soft = streak(1);
   const crystals = [flake(1), flake(3), flake(7), flake(0, true)];
-  const pellet = document.createElement('canvas');
-  pellet.width = pellet.height = 24;
-  glow(pellet.getContext('2d'), 12, 12, 12, '235,247,255', [[0,1],[.56,.87],[.8,.38],[1,0]]);
+  const hailstone = sprite(24, 24);
+  glow(hailstone.getContext('2d'), 12, 12, 12, '235,247,255', [[0,1],[.56,.87],[.8,.38],[1,0]]);
+  const pellet = snapshot(hailstone);
   const random = Math.random;
   const populate = count => Array.from({length: count}, () => ({
     x: random(), y: random(), depth: random(), phase: random()*Math.PI*2,
@@ -151,11 +160,83 @@ function makePrecipitation(ctx, glow) {
       p.x = (p.x + 1 + dt*drift/(width+100)) % 1;
       const x = p.x*(width+100) - 50, y = p.y*(height+100) - 50;
       const r = scale * (p.radius + grains * (1.2 + 1.6*d - p.radius));
+      // Keep simulating the border so flakes drift in naturally. Their
+      // vertical radius never exceeds r, even at maximum tilt.
+      if (x < -r || x > width+r || y < -r || y > height+r) continue;
       const tilt = .73 + .26 * Math.sin(p.phase + t*(.8+p.variation*2));
       const blur = d>.92;
       ctx.globalAlpha = shower * (blur ? .39 : (.36 + .64*d) * (.89 + .11*wobble));
       ctx.drawImage(grains > .5 ? pellet : crystals[blur ? 3 : i%3], x-r, y-r*tilt, 2*r, 2*r*tilt);
     }
     ctx.globalAlpha = 1;
+  };
+}
+
+// This loop runs independently of sky painting, including while the Moon
+// is being shaded or the next cloud texture is being prepared.
+function particleLoop(canvas) {
+  const ctx = canvas.getContext('2d');
+  const {resizeCanvas, glow} = skyTools();
+  const draw = makePrecipitation(ctx, glow);
+  const interval = 1000 / 30;
+  let scene, frame, due;
+
+  function animate(time) {
+    frame = requestAnimationFrame(animate);
+    if (time + 1 < due) return;
+    // Keep a late refresh from delaying all following frames. Carry at
+    // most half a frame forward and never draw a backlog after a stall.
+    const late = Math.max(0, time - due);
+    due = time + interval - Math.min(late, interval / 2);
+    draw(time, scene.width, scene.height, scene.state, false);
+  }
+
+  return next => {
+    if (frame && (!next || next.still)) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    if (!next) {
+      if (scene) ctx.clearRect(0, 0, scene.width, scene.height);
+      scene = null;
+      return;
+    }
+    const {width, height, scale, state, still} = next;
+    if (!scene || width !== scene.width || height !== scene.height || scale !== scene.scale) {
+      resizeCanvas(ctx, width, height, Math.min(scale, 1), 1280 * 720);
+    }
+    scene = next;
+    if (still) draw(performance.now(), width, height, state, true);
+    else if (!frame) {
+      due = performance.now();
+      animate(due);
+    }
+  };
+}
+
+function precipitationWorker() {
+  let update;
+  self.onmessage = ({data}) => {
+    if (data?.canvas) update = particleLoop(data.canvas);
+    else update(data);
+  };
+}
+
+function makeParticleLayer(canvas, requestPaint) {
+  let worker, update;
+  return scene => {
+    // A dry clock needs neither a second worker nor a particle buffer.
+    if (!worker && !update) {
+      if (!scene) return;
+      worker = startCanvasWorker(canvas, {
+        entry: precipitationWorker, helpers: [makePrecipitation, particleLoop], requestPaint,
+        fallback(replacement) {
+          worker = null;
+          update = particleLoop(replacement);
+        }
+      });
+    }
+    if (worker) worker.postMessage(scene);
+    else update(scene);
   };
 }

@@ -1,14 +1,14 @@
 // Orthographic view of the Moon. The two cylindrical grids in terrain.js
 // contain LRO reflectance and surface height, registered at 5 samples/degree.
-function makeMoon(onReady) {
-  const disk = document.createElement('canvas');
+function makeMoon({lunarSurface, createCanvas, loadImage}, onReady) {
+  const disk = createCanvas();
   const diameter = 384;
   disk.width = disk.height = diameter;
   const ctx = disk.getContext('2d');
   const pixels = ctx.createImageData(diameter, diameter);
   let grid, width, height, last;
-  loadSkyImage(lunarSurface, image => {
-    const map = document.createElement('canvas');
+  loadImage(lunarSurface, image => {
+    const map = createCanvas();
     map.width = width = image.width;
     map.height = image.height;
     height = image.height / 2;

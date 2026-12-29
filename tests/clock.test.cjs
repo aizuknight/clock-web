@@ -30,6 +30,19 @@ test('the visible clock keeps its date, weekday, separators and zero padding acr
   now = new Date(2027, 0, 1);
   callback();
   assert.equal(text(), '2027.01.01 (Fri) 00:00:00');
+  // A normal tick should invalidate only the seconds and their shadow.
+  const writes = [];
+  for (const id of ['date-line', 'hh', 'mm', 'ss']) {
+    let value = elements[id].textContent;
+    Object.defineProperty(elements[id], 'textContent', {
+      get() { return value; },
+      set(next) { writes.push(id); value = next; }
+    });
+  }
+  now = new Date(2027, 0, 1, 0, 0, 1);
+  callback();
+  assert.deepEqual(writes, ['ss']);
+  assert.equal(text(), '2027.01.01 (Fri) 00:00:01');
 });
 
 test('the lunar phase and apparent diameter follow the ephemeris', () => {

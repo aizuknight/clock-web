@@ -1,29 +1,7 @@
 // A layer stores cloud opacity in alpha and relative irradiance in grey.
 // Light its sunlit surfaces and shaded base separately, then restore opacity.
-function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
-  const layers = {};
-  for (const [id, name, center, speed] of [
-    ['cirrus', 'cirrus', .374, .00045],
-    ['distant', 'distant', .837, .00023],
-    ['high', 'broken', .306, .00083],
-    ['bank', 'cumulus', .510, .00132],
-    ['cover', 'overcast', .487, .00094],
-    ['mist', 'mist', .167, .00215]
-  ]) {
-    const canvas = document.getElementById(id);
-    const ctx = canvas.getContext('2d');
-    // Start partway round the panorama, even on a freshly opened clock.
-    const offset = Date.now() / 1000 * speed * (id === 'cirrus' ? .43 : .2) % 1;
-    const layer = {canvas, ctx, center, speed, offset, name, velocity: 0};
-    layers[id] = layer;
-  }
-
-  // Re-light at most one moving layer per normal sky tick (up to 4 s).
-  // Allow every layer a turn and another 8 s for an outgoing weather fade.
-  const allLayers = Object.values(layers);
-  const relightAfter = 24;
-  const driftSeconds = relightAfter + 4 * allLayers.length + 8;
-
+function paintCloud(ctx, pattern, job, {smooth, blend, css, clamp}) {
+  const {id, state, matrix, w, h, width, height, margin} = job;
   // The closest layer is a translucent volume. Let the wind shear rain
   // curtains and keep the densest mist near the horizon.
   function scatter(ctx, w, h, state) {
@@ -108,6 +86,54 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
     ctx.globalAlpha = 1;
   }
 
+  ctx.save();
+  pattern.setTransform(new DOMMatrix(matrix));
+  if (id === 'mist') ctx.clearRect(0, 0, w, h);
+  else {
+    ctx.fillStyle = '#ababab';
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, w, h);
+  const {sun, moon} = state;
+  const fall = smooth(-7, -12, sun.altitude);
+  const x = sun.x + (moon.x - sun.x) * fall, y = sun.y + (moon.y - sun.y) * fall;
+  if (id === 'mist') scatter(ctx, w, h, state);
+  else illuminate(ctx, w, h, margin + width*x, h + height*(y - 1),
+    Math.min(width, height), id, state);
+  if (id !== 'cover' && id !== 'mist') {
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.fillStyle = pattern;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.restore();
+}
+
+function makeClouds(tools) {
+  const {requestPaint, resizeCanvas, smooth, renderer} = tools;
+  const layers = {};
+  for (const [id, name, center, speed] of [
+    ['cirrus', 'cirrus', .374, .00045],
+    ['distant', 'distant', .837, .00023],
+    ['high', 'broken', .306, .00083],
+    ['bank', 'cumulus', .510, .00132],
+    ['cover', 'overcast', .487, .00094],
+    ['mist', 'mist', .167, .00215]
+  ]) {
+    const canvas = document.getElementById(id);
+    const ctx = canvas.getContext('2d');
+    // Start partway round the panorama, even on a freshly opened clock.
+    const offset = Date.now() / 1000 * speed * (id === 'cirrus' ? .43 : .2) % 1;
+    const layer = {canvas, ctx, center, speed, offset, name, velocity: 0};
+    layers[id] = layer;
+  }
+
+  // Re-light at most one moving layer per normal sky tick (up to 4 s).
+  // Allow every layer a turn and another 8 s for an outgoing weather fade.
+  const allLayers = Object.values(layers);
+  const relightAfter = 24;
+  const driftSeconds = relightAfter + 4 * allLayers.length + 8;
+
   // A weather change fades two already-lit layers. Keep the outgoing
   // canvas moving while its replacement appears, without allocating or
   // relighting a viewport-sized buffer on every frame of the transition.
@@ -150,25 +176,60 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
     }
   }
 
-  function paintLayer(layer, opacity, fraction, state, width, height, time, still) {
+  function paintLayer(layer, opacity, fraction, state, width, height, time, still, periodic = false) {
     const {canvas, ctx, image, pattern, center, speed} = layer;
     const id = canvas.id;
     const elapsed = Math.max(0, (time - (layer.time ?? time)) / 1000);
-    Object.assign(layer, {width, height, still, altitude: state.sun.altitude, dirty: false});
-    layer.time = time;
-    layer.offset = (layer.offset + layer.velocity * Math.min(elapsed, driftSeconds)) % 1;
-    layer.motion?.cancel();
+    const offset = (layer.offset + layer.velocity * Math.min(elapsed, driftSeconds)) % 1;
     const h = Math.ceil(height * fraction);
     const span = Math.max(width * 2.45, h * image.width / image.height);
     // Translate a small overscan on the compositor between lighting updates.
     // Wrap at exactly one panorama, so even hours of wind never reverse it.
     const flow = state.crosswind + (id === 'cirrus' ? .23 : 0);
-    layer.velocity = still ? 0 : speed * flow;
+    const velocity = still ? 0 : speed * flow;
     // Only paint the strip that will scroll into view, on the upwind side.
-    const dx = driftSeconds * span * layer.velocity;
+    const dx = driftSeconds * span * velocity;
     const margin = Math.max(0, Math.ceil(dx)) + 4;
     const extra = Math.ceil(Math.abs(dx)) + 8;
     const w = width + extra;
+    const origin = margin + width/2 + span * (offset - center);
+    const shear = id === 'mist' ? flow * .39 * state.rain : 0;
+    const matrix = [span/image.width, 0, shear*h/image.height, h/image.height, origin - shear*h/2, 0];
+    const job = {id, state, matrix, w, h, width, height, margin};
+
+    function startMotion() {
+      Object.assign(layer, {width, height, still, time, offset, velocity, altitude: state.sun.altitude, dirty: false});
+      layer.motion?.cancel();
+      if (velocity && canvas.animate) {
+        layer.motion = canvas.animate([{transform: 'translateX(0)'},
+          {transform: 'translateX(' + dx + 'px)'}], {duration: driftSeconds * 1000, fill: 'forwards'});
+        layer.motion.startTime = time;
+      }
+      // Catch up one layer at a time after a long tab suspension.
+      if (periodic && velocity && elapsed >= driftSeconds) requestPaint();
+    }
+
+    if (periodic && renderer && velocity === layer.velocity) {
+      const last = layer.time;
+      // Keep the old animation running until its replacement is ready.
+      // Anchor the new transform to the time used to sample the panorama.
+      job.pixelWidth = canvas.width;
+      job.pixelHeight = canvas.height;
+      layer.pending = renderer.relight(job, bitmap => {
+        layer.pending = false;
+        if (!bitmap) return;
+        if (!document.hidden && layer.visible && !layer.dirty && layer.time === last && layer.canvas === canvas) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'copy';
+          ctx.drawImage(bitmap, 0, 0, w, h);
+          ctx.restore();
+          startMotion();
+        }
+        bitmap.close();
+      });
+      if (layer.pending) return;
+    }
+
     // An outgoing layer also has to follow a rotation during a fade.
     canvas.style.width = 'calc(100% + ' + extra + 'px)';
     canvas.style.left = -margin + 'px';
@@ -178,35 +239,13 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
     // to blend as an opaque sky. Bound the work per lighting update.
     const pixels = 260000 + 540000 * opacity;
     resizeCanvas(ctx, w, h, Math.min(image.width/span, image.height/h) * detail, pixels);
-
-    ctx.save();
-    const origin = margin + width/2 + span * (layer.offset - center);
-    const shear = id === 'mist' ? flow * .39 * state.rain : 0;
-    pattern.setTransform(new DOMMatrix([span/image.width, 0, shear*h/image.height,
-      h/image.height, origin - shear*h/2, 0]));
-    if (id === 'mist') ctx.clearRect(0, 0, w, h);
-    else {
-      ctx.fillStyle = '#ababab';
-      ctx.fillRect(0, 0, w, h);
-    }
-    ctx.fillStyle = pattern;
-    ctx.fillRect(0, 0, w, h);
-    const {sun, moon} = state;
-    const fall = smooth(-7, -12, sun.altitude);
-    const x = sun.x + (moon.x - sun.x) * fall, y = sun.y + (moon.y - sun.y) * fall;
-    if (id === 'mist') scatter(ctx, w, h, state);
-    else illuminate(ctx, w, h, margin + width*x, h + height*(y - 1),
-      Math.min(width, height), id, state);
-    if (id !== 'cover' && id !== 'mist') {
-      ctx.globalCompositeOperation = 'destination-in';
-      ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, w, h);
-    }
-    ctx.restore();
-    if (layer.velocity && canvas.animate) {
-      layer.motion = canvas.animate([{transform: 'translateX(0)'},
-        {transform: 'translateX(' + dx + 'px)'}], {duration: driftSeconds * 1000, fill: 'forwards'});
-      layer.motion.startTime = time;
+    paintCloud(ctx, pattern, job, tools);
+    startMotion();
+    // A forecast can hide a panorama before it finishes decoding. Only
+    // send the worker images that have actually appeared on the clock.
+    if (renderer && !layer.registered) {
+      layer.registered = true;
+      renderer.addCloud(id, image);
     }
   }
 
@@ -214,17 +253,17 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
     // Oldest first, so a delayed timer cannot starve the last layer.
     let relight;
     for (const layer of allLayers) {
-      if (!layer.visible || (relight && relight.time <= layer.time)) continue;
+      if (!layer.visible || layer.pending || (relight && relight.time <= layer.time)) continue;
       const interval = layer.velocity ? relightAfter : 120;
       if (time - layer.time >= interval * 1000 || Math.abs(state.sun.altitude - layer.altitude) >= .12) {
         relight = layer;
       }
     }
     const {low, mid, high, grey, cloud, night, fog, rain, snow, storm} = state;
-    // The overcast layer also attenuates these clouds by (1 - grey).
-    // Fade them out when less than ~2% would reach the screen, so the
-    // compositor need not blend four almost invisible moving canvases.
-    const air = (1 - grey) * smooth(.85, .7, grey);
+    // The overcast layer attenuates these clouds by another (1 - grey).
+    // Finish the fade by ordinary snowfall (grey ≈ .802), where each
+    // of the four moving layers would contribute less than 1%.
+    const air = (1 - grey) * smooth(.8, .7, grey);
     const build = smooth(0, .8, low);
     const deck = Math.max(mid, .6*high);
     let painted = false;
@@ -244,7 +283,17 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
       transition(item, revision, progress, opacity, fraction, grey);
       item.visible = opacity >= .003;
       if (!item.visible) {
-        if (progress === 1) item.motion?.cancel();
+        if (progress === 1) {
+          // Release both copies of a panorama once it has faded out.
+          // A clear sky can otherwise leave several large textures behind
+          // the snow deck for the entire night.
+          item.motion?.cancel();
+          if (item.registered) renderer.removeCloud(name);
+          item.motion = item.pattern = item.image = null;
+          item.loading = item.registered = false;
+          item.dirty = true;
+          item.canvas.width = item.canvas.height = 1;
+        }
         return;
       }
       if (item.dirty || width !== item.width || height !== item.height || still !== item.still) {
@@ -257,10 +306,8 @@ function makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp}) {
         // Keep steady-state lighting off the frame that paints the sky.
         const last = item.time;
         requestAnimationFrame(next => {
-          if (!document.hidden && item.visible && item.time === last) {
-            paintLayer(item, opacity, fraction, state, width, height, next, still);
-            // Catch up after a long background tab suspension.
-            if (item.velocity && next - last >= driftSeconds * 1000) requestPaint();
+          if (!document.hidden && item.visible && !item.pending && !item.dirty && item.time === last) {
+            paintLayer(item, opacity, fraction, state, width, height, next, still, true);
           }
         });
       }

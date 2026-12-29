@@ -14,16 +14,9 @@ function loadSkyImage(src, onReady) {
 
 (async () => {
   const byId = id => document.getElementById(id);
-  const sky = byId('light').getContext('2d', {alpha: false});
-  const particles = byId('particles').getContext('2d');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const fair = weatherEffects({weather_code: 1, cloud_cover: 30});
-  const mix = (a, b, t) => a + (b - a) * t;
-  const clamp = n => Math.min(1, Math.max(0, n));
-  function smooth(start, end, x) {
-    const t = clamp((x - start) / (end - start));
-    return t * t * (3 - 2 * t);
-  }
+  const {mix, clamp, smooth, blend, css, resizeCanvas} = skyTools();
 
   // Compress the upper sky and keep the brightest part of the arc clear
   // of the clock. Use the same framing for the Moon and Sun.
@@ -40,143 +33,58 @@ function loadSkyImage(src, onReady) {
     return coords;
   }
 
-  const blend = (a, b, t) => a.map((v, i) => mix(v, b[i], t));
-  const css = color => 'rgb(' + color.join(' ') + ')';
+  let width, height, scale;
+  const renderer = makeSkyRenderer(byId('light'), byId('glints'), requestPaint);
+  const drawClouds = makeClouds({renderer, requestPaint, smooth, blend, css, clamp,
+    resizeCanvas: (ctx, w, h, density, pixels) => resizeCanvas(ctx, w, h, Math.min(scale, density), pixels)});
 
-  // Altitude samples of a spherical atmosphere with Rayleigh, aerosol and
-  // ozone extinction, ground reflection and five orders of scattering.
-  const solarHeights = [
-    -18,-15,-12,-10,-9,-8,-7,-6,-5,-4,-3.5,-3,-2.5,-2,-1.5,-1,-.5,0,.5,1,
-    1.5,2,2.5,3,4,5,6,7,8,9,10,11,12,14,16,18,20,22,24,26,28,30,32,34,36,
-    38,40,42,45,48,51,54,57,60,63,66,70,74,78,82,86,89
-  ];
-  let air;
-  loadSkyImage('sky/air.webp', image => {
-    air = image;
-    requestPaint();
-  });
-
-  function atmosphere({sun, day, grey, fog}) {
-    if (air) {
-      const index = solarHeights.findIndex(a => a > sun.altitude);
-      const upper = index < 0 ? solarHeights.length - 1 : Math.max(1, index);
-      const a = solarHeights[upper-1], b = solarHeights[upper];
-      const blend = clamp((sun.altitude-a)/(b-a));
-      const h = air.naturalHeight / solarHeights.length;
-      const w = air.naturalWidth;
-      const arc = Math.min(151, Math.max(60, 67 * width / height)) * (w-1) / 360;
-      const start = w/2 - arc * sun.x;
-      const draw = i => sky.drawImage(air, start, i*h+.5, arc, h-1, 0, 0, width, height);
-      draw(upper-1);
-      sky.globalAlpha = blend;
-      draw(upper);
-      sky.globalAlpha = 1;
-    } else {
-      sky.fillStyle = css(blend([8, 18, 42], [66, 137, 201], day));
-      sky.fillRect(0, 0, width, height);
-    }
-    if (grey || fog) {
-      sky.globalAlpha = Math.max(.86*grey, fog);
-      sky.fillStyle = css(blend([15, 25, 43], [165, 184, 203], day));
-      sky.fillRect(0, 0, width, height);
-      sky.globalAlpha = 1;
-    }
-  }
-
-  function glow(ctx, x, y, radius, color, stops, opacity = 1) {
-    const g = ctx.createRadialGradient(x, y, 0, x, y, radius);
-    for (const [t, a] of stops) g.addColorStop(t, 'rgba(' + color + ',' + a * opacity + ')');
-    ctx.fillStyle = g;
-    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-  }
-
-  function drawSun({sun, grey, fog}) {
-    const alpha = smooth(-.75, .22, sun.altitude) * (1 - grey) * (1 - fog);
-    if (alpha <= 0) return;
-    const x = sun.x * width, y = sun.y * height;
-    const r = size * .022;
-    const warm = smooth(12, 0, sun.altitude);
-    const light = blend([255, 247, 216], [255, 136, 45], warm);
-    sky.save();
-    sky.globalCompositeOperation = 'screen';
-    glow(sky, x, y, 24*r, light.join(','),
-      [[0, 1], [.06, .62], [.14, .29], [.37, .095], [.64, .025], [1, 0]], alpha);
-    glow(sky, x, y, 5*r, '255,251,220',
-      [[0, 1], [.17, .94], [.23, .43], [.39, .15], [.7, .035], [1, 0]], alpha);
-    glow(sky, x, y, r*1.4, '255,255,248',
-      [[0, 1], [.67, 1], [.74, .47], [1, 0]], alpha);
-    sky.restore();
-  }
-
-  let drawStars, moonDisk;
-  function drawMoon({moon, grey, fog, sun}) {
-    const twilight = smooth(8, -7, sun.altitude);
-    const alpha = smooth(-.6, 2, moon.altitude) * (1 - grey) * (1 - fog) *
-      smooth(.002, .032, moon.lit) * mix(.31 * moon.lit, 1, twilight);
-    if (alpha < .01) return;
-    if (!moonDisk) moonDisk = makeMoon(requestPaint);
-    const surface = moonDisk(moon);
-    if (!surface) return;
-    const x = moon.x * width, y = moon.y * height;
-    const r = size * mix(.064, .053, smooth(.55, 1.3, width/height)) * (384400 / moon.distance);
-    const low = smooth(18, 0, moon.altitude);
-    const scatter = twilight * Math.pow(moon.lit, .8);
-    sky.save();
-    sky.translate(x, y);
-    sky.scale(1, 1 - .06 * low);
-    sky.rotate(moon.roll);
-    sky.globalCompositeOperation = 'screen';
-    sky.globalAlpha = alpha;
-    const glint = r * (1 - moon.lit) * Math.sign(moon.light[1]) * .74;
-    glow(sky, glint, 0, 11*r, blend([125,173,236], [219,130,66], low).join(','),
-      [[0,.42], [.11,.28], [.18,.2], [.32,.11], [.55,.045], [.8,.008], [1,0]], scatter);
-    glow(sky, glint, 0, 3.6*r, blend([206,224,255], [255,178,96], low).join(','),
-      [[0,.27], [.28,.22], [.36,.13], [.5,.057], [.72,.014], [1,0]], scatter);
-    sky.imageSmoothingQuality = 'high';
-    sky.drawImage(surface, -r, -r, 2*r, 2*r);
-    sky.restore();
-  }
-
-  let width, height, size, scale;
-  function resizeCanvas(ctx, w, h, maxDensity = 2, maxPixels = 3400000) {
-    const resolution = Math.min(scale, maxDensity, Math.sqrt(maxPixels / (w * h)));
-    const pixelWidth = Math.round(w * resolution), pixelHeight = Math.round(h * resolution);
-    if (ctx.canvas.width !== pixelWidth || ctx.canvas.height !== pixelHeight) {
-      ctx.canvas.width = pixelWidth;
-      ctx.canvas.height = pixelHeight;
-    }
-    ctx.setTransform(pixelWidth / w, 0, 0, pixelHeight / h, 0, 0);
-  }
-
-  const drawClouds = makeClouds({requestPaint, resizeCanvas, smooth, blend, css, clamp});
-
-  const drawPrecipitation = makePrecipitation(particles, glow);
-  let frame, lastFrame = 0, scene, hadParticles = false;
-  function precipitation(time) {
-    const active = Math.max(scene.rain, scene.snow, scene.storm, scene.hail) > .001;
-    const moving = !reducedMotion.matches && active;
-    frame = moving ? requestAnimationFrame(precipitation) : 0;
-    if (!active) {
-      if (hadParticles) particles.clearRect(0, 0, width, height);
-      hadParticles = false;
-      return;
-    }
-    if (moving && time - lastFrame < 32) return;
-    hadParticles = true;
-    lastFrame = time;
-    drawPrecipitation(time, width, height, scene, !moving);
-  }
+  const particles = makeParticleLayer(byId('particles'), requestPaint);
+  let scene, particlesDirty = true;
 
   let location = null, previousLocation = null, locatedAt = -Infinity;
   let weather = fair, previous = fair, target = fair, changedAt = -Infinity;
-  let timer, pending;
+  let timer, pending, nightSky;
   function requestPaint() {
+    // Asset loads, visibility changes, a resize or a new forecast must
+    // invalidate the cached sky even when the clock has barely advanced.
+    nightSky = null;
+    particlesDirty = true;
+    schedulePaint();
+  }
+
+  function schedulePaint() {
     if (!pending && !document.hidden) pending = requestAnimationFrame(paint);
   }
 
   function cover({low, mid, rain, snow, fog, cloud}) {
     return Math.max(smooth(.56, .94, Math.max(low, mid * .85)), .27 * smooth(.6, 1, cloud),
       smooth(0, .7, Math.max(rain, snow)), fog);
+  }
+
+  function background(state, covered, changing) {
+    // At night the atmosphere lookup stops changing below -18 degrees.
+    // Through precipitation, keep the existing bitmap until the stars
+    // or a visible Moon move half a pixel at the actual canvas resolution.
+    const wet = target.rain || target.snow;
+    let maxPixels = wet ? 1280 * 720 : 3400000;
+    // Resampling a stationary sky on every snow frame is costly on a
+    // software compositor. Cache it at display resolution up to full HD
+    // once the worker is done with the frequent draws during the fade.
+    if (wet && !changing && renderer.threaded && width * height * scale * scale <= 1920 * 1080) {
+      maxPixels = 1920 * 1080;
+    }
+    const cacheable = wet && !changing && !covered && state.sun.altitude <= -18;
+    if (cacheable && nightSky) {
+      const density = Math.min(scale, Math.sqrt(maxPixels / (width * height)));
+      const angle = Math.abs(state.sidereal - nightSky.sidereal) % (2*Math.PI);
+      const stars = height * Math.min(angle, 2*Math.PI - angle);
+      const a = state.moon, b = nightSky.moon;
+      const moon = Math.max(a.altitude, b.altitude) < -.6 ? 0 :
+        Math.hypot((a.x-b.x)*width, (a.y-b.y)*height);
+      if (Math.max(stars, moon) * density < .5) return;
+    }
+    nightSky = cacheable ? state : null;
+    renderer.render(covered ? null : {state, width, height, scale, still: reducedMotion.matches, maxPixels});
   }
 
   function paint(time) {
@@ -213,35 +121,33 @@ function loadSkyImage(src, onReady) {
     const direction = position.latitude < 0 ? -1 : 1;
     const state = {...position, ...weather, day, night, grey: cover(weather),
       crosswind: weather.crosswind * direction};
-    document.body.style.color = css(blend([255, 255, 255], [180, 193, 215], night));
-    document.body.style.setProperty('--shade', .15 + .17 * day + .1 * day * weather.cloud);
+    if (scene?.night !== night) {
+      document.body.style.color = css(blend([255, 255, 255], [180, 193, 215], night));
+    }
+    if (!scene || scene.day !== day || scene.cloud !== weather.cloud) {
+      document.body.style.setProperty('--shade', .15 + .17 * day + .1 * day * weather.cloud);
+    }
 
     const covered = drawClouds({...state, ...target, grey: cover(target), crosswind: target.crosswind * direction},
       width, height, time, reducedMotion.matches, changedAt, progress);
-    if (covered) {
-      byId('glints').hidden = true;
-    } else {
-      // Fine details in the distant sky are obscured by falling rain or snow.
-      resizeCanvas(sky, width, height, 2, target.rain || target.snow ? 1280 * 720 : 3400000);
-      atmosphere(state);
-      if (!drawStars && night) drawStars = makeStars(byId('glints'), requestPaint);
-      if (drawStars) drawStars(sky, width, height, state, reducedMotion.matches);
-      drawMoon(state);
-      drawSun(state);
-    }
+    const changing = travel < 1 || progress < 1;
+    background(state, covered, changing);
     scene = state;
-    if (!frame) precipitation(time);
+    // Ordinary sky ticks never restart or reschedule the snow animation.
+    if (particlesDirty || changing) {
+      const active = Math.max(state.rain, state.snow, state.storm, state.hail) > .001;
+      particles(active ? {state: {...weather, crosswind: state.crosswind},
+        width, height, scale, still: reducedMotion.matches} : null);
+      particlesDirty = changing;
+    }
     const interval = altitude > -4 && altitude < 18 ? 1000 : 4000;
-    timer = setTimeout(requestPaint, travel < 1 || progress < 1 ? 80 : interval);
+    timer = setTimeout(schedulePaint, changing ? 80 : interval);
   }
 
   function resize() {
     width = Math.max(1, window.innerWidth);
     height = Math.max(1, window.innerHeight);
-    size = Math.min(width, height);
     scale = Math.min(2, window.devicePixelRatio);
-    // The precipitation canvas is cleared and composited up to 30 times/s.
-    resizeCanvas(particles, width, height, 1, 1280 * 720);
     requestPaint();
   }
   window.addEventListener('resize', resize);
@@ -258,8 +164,8 @@ function loadSkyImage(src, onReady) {
     if (!document.hidden) return requestPaint();
     clearTimeout(timer);
     cancelAnimationFrame(pending);
-    cancelAnimationFrame(frame);
-    pending = frame = 0;
+    particles(null);
+    pending = 0;
   });
   resize();
   const panel = await weatherPanel();

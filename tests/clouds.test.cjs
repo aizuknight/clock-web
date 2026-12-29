@@ -6,7 +6,7 @@ const {join} = require('node:path');
 const vm = require('node:vm');
 const source = readFileSync(join(__dirname, '..', 'clouds.js'), 'utf8');
 
-function fixture(wind) {
+function fixture(wind, renderer) {
   const paints = [], motions = new Map(), frames = [];
   const gradient = () => ({addColorStop() {}});
   const document = {
@@ -14,6 +14,9 @@ function fixture(wind) {
       const canvas = {
         id, style:{opacity:''},
         getContext() { return ctx; },
+        cloneNode() { return document.getElementById(id); },
+        removeAttribute(key) { delete this[key]; },
+        before() {}, remove() {},
         animate(frames, {duration}) {
           const dx = parseFloat(frames[1].transform.split('(')[1]);
           const left = parseFloat(canvas.style.left);
@@ -26,6 +29,11 @@ function fixture(wind) {
       };
       const ctx = {
         canvas, save() {}, restore() {}, clearRect() {}, fillRect() {},
+        drawImage({matrix}) {
+          assert.equal(this.globalCompositeOperation, 'copy');
+          this.origin = matrix[4];
+          this.span = matrix[0] * 4096;
+        },
         createLinearGradient:gradient, createRadialGradient:gradient,
         createPattern(image) {
           return {setTransform(matrix) {
@@ -45,7 +53,7 @@ function fixture(wind) {
   });
   const clamp = n => Math.max(0, Math.min(1, n));
   const draw = makeClouds({
-    requestPaint() {}, resizeCanvas() {}, clamp,
+    requestPaint() {}, resizeCanvas() {}, clamp, renderer,
     smooth:(a,b,x) => clamp((x-a)/(b-a)),
     blend:(a,b,t) => a.map((v,i) => v + (b[i]-v)*t),
     css:color => color.join(',')
@@ -121,4 +129,65 @@ test('a forecast fade prepares at most one new texture per paint', () => {
   }
   assert.equal(motions.size, 6);
   assert.deepEqual(tick(7500).paints, []);
+});
+
+test('ordinary snow does not animate four layers hidden behind the cloud deck', () => {
+  const {tick, motions, weather} = fixture(.6);
+  Object.assign(weather, {night:1, day:0, rain:0, snow:.5, grey:.801749});
+  tick(0);
+  assert.deepEqual(tick(10).paints, ['cover', 'mist']);
+  assert.equal(motions.size, 2);
+});
+
+test('panoramas are released only after a snow fade and reloaded when the deck clears', () => {
+  const images = new Set();
+  const {tick, weather} = fixture(.6, {
+    addCloud(id) { images.add(id); },
+    removeCloud(id) { images.delete(id); }
+  });
+  tick(0);
+  tick(1);
+  assert.equal(images.size, 6);
+  weather.grey = .802;
+  tick(100, false, 1920, 2, .5);
+  assert.equal(images.size, 6);
+  tick(8000, false, 1920, 2);
+  assert.deepEqual([...images], ['cover', 'mist']);
+  weather.grey = .4;
+  tick(9000, false, 1920, 3);
+  const {paints} = tick(9100, false, 1920, 3);
+  assert.deepEqual(paints, ['cirrus', 'distant', 'high', 'bank']);
+  assert.equal(images.size, 6);
+});
+
+test('a delayed cloud bitmap keeps the wind in phase and is discarded after a resize', () => {
+  const pending = [];
+  let closed = 0;
+  const renderer = {
+    addCloud() {},
+    relight(job, ready) {
+      pending.push({id: job.id, finish: () => ready({matrix: job.matrix, close() { closed++; }})});
+      return true;
+    }
+  };
+  const {tick, motions} = fixture(-.8, renderer);
+  tick(0);
+  tick(1);
+  const before = new Map(motions);
+  assert.deepEqual(tick(24001).paints, []);
+  const [job] = pending;
+  const old = before.get(job.id);
+  assert.equal(motions.get(job.id), old);
+  job.finish();
+  const next = motions.get(job.id);
+  assert.notEqual(next, old);
+  const x = motion => motion.x + motion.dx * (24500 - motion.startTime) / motion.duration;
+  const turns = (x(next) - x(old)) / old.span;
+  assert.ok(Math.abs(turns - Math.round(turns)) < 1e-6);
+  tick(28001);
+  tick(28200, false, 800);
+  const resized = motions.get(pending[1].id);
+  pending[1].finish();
+  assert.equal(motions.get(pending[1].id), resized);
+  assert.equal(closed, 2);
 });

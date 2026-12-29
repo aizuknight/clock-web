@@ -85,3 +85,39 @@ test('all conditions draw finite particles, with separate hail and a bounded sto
     }
   }
 });
+
+test('snow uses the same immutable sprites on successive frames and culls offscreen flakes', () => {
+  const brush = {createLinearGradient: () => ({addColorStop() {}}), fillRect() {}};
+  const images = new Set();
+  class OffscreenCanvas {
+    constructor(width, height) { this.width = width; this.height = height; }
+    getContext() { return brush; }
+    transferToImageBitmap() {
+      const image = {width:this.width, height:this.height};
+      images.add(image);
+      return image;
+    }
+  }
+  // Alternate between the center of the scene and the padded border.
+  let sample = 0;
+  const math = Object.create(Math);
+  math.random = () => sample++ % 10 === 0 ? 0 : .5;
+  const make = vm.runInNewContext(source('precipitation.js') + '\nmakePrecipitation', {OffscreenCanvas, Math:math});
+  let count;
+  const draw = make({
+    clearRect() { count = 0; },
+    drawImage(image, x, y, w, h) {
+      assert.ok(images.has(image));
+      assert.equal(image.width, 48);
+      assert.ok(x+w > 0 && x < 1920);
+      count++;
+    }
+  }, () => {});
+  const size = images.size;
+  const snow = effects(73);
+  for (const time of [100,134,168]) {
+    draw(time, 1920, 1080, snow, false);
+    assert.ok(count > 0 && count < 465);
+    assert.equal(images.size, size);
+  }
+});

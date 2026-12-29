@@ -173,15 +173,18 @@
     const mmEl = document.getElementById('mm');
     const ssEl = document.getElementById('ss');
     function pad(n) { return String(n).padStart(2, '0'); }
+    function setText(element, text) {
+      if (element.textContent !== text) element.textContent = text;
+    }
 
     // Keep the clock independent of the background, GPS and network.
     let tick;
     function update() {
       const now = new Date();
-      dateEl.textContent = `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())} (${daysEn[now.getDay()]})`;
-      hhEl.textContent = pad(now.getHours());
-      mmEl.textContent = pad(now.getMinutes());
-      ssEl.textContent = pad(now.getSeconds());
+      setText(dateEl, `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())} (${daysEn[now.getDay()]})`);
+      setText(hhEl, pad(now.getHours()));
+      setText(mmEl, pad(now.getMinutes()));
+      setText(ssEl, pad(now.getSeconds()));
       clearTimeout(tick);
       tick = setTimeout(update, 1000 - now.getMilliseconds());
     }
@@ -244,6 +247,7 @@
   <script defer src="stars.js"></script>
   <script defer src="clouds.js"></script>
   <script defer src="precipitation.js"></script>
+  <script defer src="sky-renderer.js"></script>
   <script defer src="sky.js"></script>
 </body>
 </html>
