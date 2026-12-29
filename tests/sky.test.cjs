@@ -264,6 +264,25 @@ test('the sky worker coalesces queued frames, drops hidden work and recovers fro
   assert.equal(frames.length, 3);
 });
 
+test('wide cloud patterns use a software buffer without disabling GPU rendering for the sky', () => {
+  const {env} = workerFixture();
+  let patternOptions;
+  env.self = {};
+  env.OffscreenCanvas = class {
+    getContext(type, options) {
+      assert.equal(type, '2d');
+      this.options = options;
+      return {createPattern() { patternOptions = options; }};
+    }
+  };
+  env.skyWorker();
+  const canvas = new env.OffscreenCanvas();
+  env.self.onmessage({data:{canvas}});
+  env.self.onmessage({data:{id:'cover', image:{width:5120, height:1038}}});
+  assert.equal(patternOptions?.willReadFrequently, true);
+  assert.ok(!canvas.options?.willReadFrequently);
+});
+
 test('late cloud decodes cannot restore a retired panorama, and worker failures release pending jobs', async () => {
   const {renderer, worker, messages} = workerFixture();
   const job = {id:'cover'};

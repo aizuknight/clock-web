@@ -140,7 +140,10 @@ function skyWorker() {
   const tools = skyTools();
   const patterns = new Map();
   const buffer = new OffscreenCanvas(1, 1);
-  const ctx = buffer.getContext('2d');
+  // Chromium can silently drop a repeating ImageBitmap wider than the GPU's
+  // texture limit (5120–6144 px panoramas on a 4096 px Raspberry Pi GPU).
+  // Rasterize the pattern in software here, then transfer only the lit crop.
+  const ctx = buffer.getContext('2d', {willReadFrequently: true});
   self.onmessage = ({data}) => {
     if (data.canvas) {
       assets = {
